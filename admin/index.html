@@ -574,6 +574,11 @@ body.perm-write button[onclick*="remove" i] { display:none !important; }
         <div class="fg"><label>Live YouTube Link</label><input type="text" id="trn-live-yt" placeholder="https://youtube.com/..."></div>
       </div>
       <p style="font-size:.78rem;color:var(--muted);margin:-10px 0 14px;">When both are set, the public Live page shows a "LIVE now" banner linking to this stream for this tournament.</p>
+      <p style="font-weight:700;margin:6px 0 4px;">Payment details for this tournament (optional)</p>
+      <p style="font-size:.78rem;color:var(--muted);margin-bottom:10px;">Leave everything blank to use the default Payment Details above. A UPI ID here changes the QR code for this tournament only. For bank transfer, fill all four bank fields.</p>
+      <div class="fg"><label>UPI ID</label><input type="text" id="trn-pay-upi" placeholder="Leave blank to use default"></div>
+      <div class="form-row"><div class="fg"><label>Account Name</label><input type="text" id="trn-pay-acc-name" placeholder=""></div><div class="fg"><label>Account Number</label><input type="text" id="trn-pay-acc-num" placeholder=""></div></div>
+      <div class="form-row"><div class="fg"><label>IFSC Code</label><input type="text" id="trn-pay-ifsc" placeholder=""></div><div class="fg"><label>Bank Name</label><input type="text" id="trn-pay-bank-name" placeholder=""></div></div>
       <button class="btn btn-primary" onclick="saveTournament()"><i class="fas fa-save"></i> <span id="trn-save-label">Create Tournament</span></button>
       <button class="btn" style="display:none;margin-left:8px;" id="trn-cancel-edit" onclick="resetTournamentForm()">Cancel Edit</button>
     </div>
@@ -2207,9 +2212,12 @@ function resetTournamentForm() {
   document.getElementById('trn-id-template').value = 'classic';
   document.getElementById('trn-is-live').checked = false;
   document.getElementById('trn-live-yt').value = '';
+  Object.values(TRN_PAY_FIELDS).forEach(id => document.getElementById(id).value = '');
   document.getElementById('trn-save-label').textContent = 'Create Tournament';
   document.getElementById('trn-cancel-edit').style.display = 'none';
 }
+
+const TRN_PAY_FIELDS = { upiId: 'trn-pay-upi', accountName: 'trn-pay-acc-name', accountNumber: 'trn-pay-acc-num', ifsc: 'trn-pay-ifsc', bankName: 'trn-pay-bank-name' };
 
 function editTournament(key) {
   const t = _fbTournaments.find(x => x._key === key);
@@ -2228,6 +2236,7 @@ function editTournament(key) {
   document.getElementById('trn-id-template').value = t.idCardTemplate||'classic';
   document.getElementById('trn-is-live').checked = !!t.isLive;
   document.getElementById('trn-live-yt').value = t.liveYoutubeUrl||'';
+  Object.entries(TRN_PAY_FIELDS).forEach(([k,id]) => document.getElementById(id).value = (t.payment||{})[k]||'');
   document.getElementById('trn-save-label').textContent = 'Save Changes';
   document.getElementById('trn-cancel-edit').style.display = 'inline-block';
   switchPanel('tournaments');
@@ -2253,8 +2262,14 @@ function saveTournament() {
   const citiesRaw = document.getElementById('trn-cities').value.trim();
   const cities = citiesRaw ? citiesRaw.split(',').map(s=>s.trim()).filter(Boolean) : [];
 
+  const payment = {};
+  Object.entries(TRN_PAY_FIELDS).forEach(([k,id]) => { const v = document.getElementById(id).value.trim(); if (v) payment[k] = v; });
+  const bankFilled = ['accountName','accountNumber','ifsc','bankName'].filter(k => payment[k]).length;
+  if (bankFilled > 0 && bankFilled < 4) { alert('Fill all four bank fields, or leave all four blank to use the default bank account.'); return; }
+
   const data = {
     name,
+    payment: Object.keys(payment).length ? payment : null,
     entryType: document.getElementById('trn-entry-type').value,
     teamFee: Number(document.getElementById('trn-team-fee').value) || 0,
     playerFee: Number(document.getElementById('trn-player-fee').value) || 0,

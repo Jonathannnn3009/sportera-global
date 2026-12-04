@@ -968,7 +968,29 @@
 
         // --- Payment details (set once by admin, read live here) ---
         let _paymentSettings = { upiId: '', bankName: '', accountName: '', accountNumber: '', ifsc: '' };
-        _regDb.ref('settings/payment').once('value').then(snap => { if (snap.val()) _paymentSettings = snap.val(); });
+        _regDb.ref('settings/payment').once('value').then(snap => { if (snap.val()) { _paymentSettings = snap.val(); refreshPaymentPanels(); } });
+
+        // A tournament may carry its own UPI ID and/or bank account; anything
+        // it leaves blank falls back to the default payment details.
+        function paymentDetailsFor(type) {
+            const selectId = type === 'team' ? 'tournament' : 'playerIndivTournament';
+            const t = findTournament(document.getElementById(selectId).value);
+            const own = (t && t.payment) || {};
+            const details = Object.assign({}, _paymentSettings);
+            if (own.upiId) details.upiId = own.upiId;
+            if (own.accountNumber) ['accountName','accountNumber','ifsc','bankName'].forEach(k => details[k] = own[k] || '');
+            return details;
+        }
+
+        // Redraw an open payment panel only when the payee or amount changed,
+        // so an already chosen screenshot is not cleared needlessly.
+        const _shownPayment = {};
+        function paymentKey(type) { return JSON.stringify([paymentDetailsFor(type), currentFee(type)]); }
+        function refreshPaymentPanels() {
+            ['team', 'player'].forEach(type => {
+                if (_shownPayment[type] && _shownPayment[type] !== paymentKey(type)) updatePaymentPanel(type);
+            });
+        }
 
         function currentFee(type) {
             const text = document.getElementById(type === 'team' ? 'teamFeeDisplayTotal' : 'playerFeeDisplayTotal').textContent;
@@ -980,15 +1002,17 @@
             const panel = document.getElementById(type + 'PaymentPanel');
             if (!selected) { panel.style.display = 'none'; return; }
             panel.style.display = 'block';
+            const pay = paymentDetailsFor(type);
+            _shownPayment[type] = paymentKey(type);
             const proofInputId = type + 'PaymentProof';
             const proofBoxId = type + 'PaymentProofBox';
             const proofPreviewId = type + 'PaymentProofPreview';
 
             if (selected.value === 'UPI') {
-                const upiId = _paymentSettings.upiId || 'Not set up yet — contact us';
+                const upiId = pay.upiId || 'Not set up yet — contact us';
                 const amount = currentFee(type);
-                const qrData = _paymentSettings.upiId
-                    ? `upi://pay?pa=${encodeURIComponent(_paymentSettings.upiId)}&pn=Sportera%20Global&am=${amount}&cu=INR`
+                const qrData = pay.upiId
+                    ? `upi://pay?pa=${encodeURIComponent(pay.upiId)}&pn=Sportera%20Global&am=${amount}&cu=INR`
                     : '';
                 panel.innerHTML = `
                     <p style="font-weight:700; color:var(--primary); margin-bottom:12px;"><i class="fas fa-mobile-alt"></i> Pay via UPI</p>
@@ -1006,10 +1030,10 @@
                 panel.innerHTML = `
                     <p style="font-weight:700; color:var(--primary); margin-bottom:12px;"><i class="fas fa-university"></i> Bank Transfer / NEFT Details</p>
                     <table style="width:100%; font-size:0.88rem; margin-bottom:14px;">
-                        <tr><td style="color:var(--text-light); padding:4px 0;">Account Name</td><td style="font-weight:700; text-align:right;">${_paymentSettings.accountName || 'Not set up yet — contact us'}</td></tr>
-                        <tr><td style="color:var(--text-light); padding:4px 0;">Account Number</td><td style="font-weight:700; text-align:right;">${_paymentSettings.accountNumber || '—'}</td></tr>
-                        <tr><td style="color:var(--text-light); padding:4px 0;">Bank Name</td><td style="font-weight:700; text-align:right;">${_paymentSettings.bankName || '—'}</td></tr>
-                        <tr><td style="color:var(--text-light); padding:4px 0;">IFSC Code</td><td style="font-weight:700; text-align:right;">${_paymentSettings.ifsc || '—'}</td></tr>
+                        <tr><td style="color:var(--text-light); padding:4px 0;">Account Name</td><td style="font-weight:700; text-align:right;">${pay.accountName || 'Not set up yet — contact us'}</td></tr>
+                        <tr><td style="color:var(--text-light); padding:4px 0;">Account Number</td><td style="font-weight:700; text-align:right;">${pay.accountNumber || '—'}</td></tr>
+                        <tr><td style="color:var(--text-light); padding:4px 0;">Bank Name</td><td style="font-weight:700; text-align:right;">${pay.bankName || '—'}</td></tr>
+                        <tr><td style="color:var(--text-light); padding:4px 0;">IFSC Code</td><td style="font-weight:700; text-align:right;">${pay.ifsc || '—'}</td></tr>
                         <tr><td style="color:var(--text-light); padding:4px 0;">Amount</td><td style="font-weight:700; text-align:right;">₹${Number(amount).toLocaleString('en-IN')}</td></tr>
                     </table>
                     <p class="form-section-label" style="margin-top:0;">Upload Transfer Receipt / UTR Screenshot *</p>
@@ -1026,7 +1050,7 @@
         // Drives the tournament dropdown, each tournament's fee display, and
         // whether individual player payment is required — nothing here is
         // hardcoded per-tournament anymore.
-        let _liveTournaments = [];
+        var _liveTournaments = [];
         function findTournament(name) { return _liveTournaments.find(t => t.name === name); }
 
         function applyLiveTournaments(list) {
@@ -1110,6 +1134,7 @@
             const count = Math.max(getSelectedAgeCategories().length, 1);
             document.getElementById('teamFeeDisplay').textContent = '₹' + Number(fee||0).toLocaleString('en-IN') + (count > 1 ? ' × ' + count + ' categories' : '');
             document.getElementById('teamFeeDisplayTotal').textContent = '₹' + Number((fee||0) * count).toLocaleString('en-IN');
+            refreshPaymentPanels();
         }
 
         // --- Payment only required when THIS player is actually registering
@@ -1133,6 +1158,7 @@
                 document.getElementById('playerFeeLabel').textContent = tournamentName + ' — Individual Registration Fee';
                 document.getElementById('playerFeeDisplay').textContent = '₹' + Number(fee).toLocaleString('en-IN');
                 document.getElementById('playerFeeDisplayTotal').textContent = '₹' + Number(fee).toLocaleString('en-IN');
+                refreshPaymentPanels();
             }
         }
         updatePlayerPaymentVisibility();
