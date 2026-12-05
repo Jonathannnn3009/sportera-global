@@ -912,13 +912,37 @@
         // narrowed further with the search box.
         let _allRegisteredTeams = [];
         let _currentTournamentTeams = [];
+        // Registration records carry photos and documents inside them, so the
+        // whole list is far too large to download here. Read the record keys,
+        // then only the few text fields needed for each team.
+        function readJson(path, query) {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 20000);
+            return fetch('https://f5awebsite-default-rtdb.firebaseio.com/' + path + '.json' + (query || ''), { signal: ctrl.signal, cache: 'no-store' })
+                .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+                .finally(() => clearTimeout(timer));
+        }
+        async function fetchTeamRegistrations() {
+            const keys = Object.keys((await readJson('registrations', '?shallow=true')) || {});
+            const fields = ['teamName', 'tournament', 'cityGroup', 'ageCategory', 'status'];
+            const records = await Promise.all(keys.map(async key => {
+                const base = 'registrations/' + key + '/';
+                if (await readJson(base + 'type') !== 'team') return null;
+                const values = await Promise.all(fields.map(f => readJson(base + f)));
+                const record = { type: 'team' };
+                fields.forEach((f, i) => record[f] = values[i]);
+                return record;
+            }));
+            return records.filter(r => r && r.teamName);
+        }
         function loadTeamsDropdown() {
-            fetch('https://f5awebsite-default-rtdb.firebaseio.com/registrations.json')
-                .then(r => r.json())
-                .then(data => {
-                    _allRegisteredTeams = Object.values(data || {}).filter(d => d.type === 'team' && d.teamName);
+            fetchTeamRegistrations()
+                .then(teams => {
+                    _allRegisteredTeams = teams;
+                    // A tournament may have been chosen before the list arrived.
+                    if (document.getElementById('playerTournament').value) onPlayerTournamentSelectChange();
                 })
-                .catch(() => {});
+                .catch(err => console.error(err));
         }
         loadTeamsDropdown();
 
@@ -1523,8 +1547,10 @@
             const sel = document.getElementById(type === 'team' ? 'teamCountry' : 'playerCountry');
             const code = COUNTRY_CODES[sel.value] || '';
             const text = code ? '(' + code + ')' : '';
-            document.getElementById((type === 'team' ? 'teamPhoneCodeHint1' : 'playerPhoneCodeHint1')).textContent = text;
-            document.getElementById((type === 'team' ? 'teamPhoneCodeHint2' : 'playerPhoneCodeHint2')).textContent = text;
+            const hint1 = document.getElementById((type === 'team' ? 'teamPhoneCodeHint1' : 'playerPhoneCodeHint1'));
+            if (hint1) hint1.textContent = text;
+            const hint2 = document.getElementById((type === 'team' ? 'teamPhoneCodeHint2' : 'playerPhoneCodeHint2'));
+            if (hint2) hint2.textContent = text;
         }
         function withCountryCode(type, rawPhone) {
             if (!rawPhone) return rawPhone;
@@ -1688,13 +1714,27 @@
             updateTeamFeeDisplay();
         });
 
+        // Shows progress on the Submit button and reports any failure.
+        function runSubmit(form, handler) {
+            const btn = form.querySelector('button[type="submit"]');
+            const label = btn.innerHTML;
+            btn.disabled = true;
+            btn.textContent = 'Please wait...';
+            return handler()
+                .catch(err => {
+                    console.error(err);
+                    alert('We could not submit your form. Please check your internet connection and press Submit again.');
+                })
+                .finally(() => { btn.disabled = false; btn.innerHTML = label; });
+        }
+
         let _teamSubmitInProgress = false;
         document.getElementById('teamForm').addEventListener('submit', function(e) {
             e.preventDefault();
             e.stopImmediatePropagation();
             if (_teamSubmitInProgress) return;
             _teamSubmitInProgress = true;
-            handleTeamSubmit().finally(() => { _teamSubmitInProgress = false; });
+            runSubmit(this, handleTeamSubmit).finally(() => { _teamSubmitInProgress = false; });
         });
 
         async function handleTeamSubmit() {
@@ -1710,9 +1750,9 @@
             // sitting open in someone's browser, re-check status right before
             // writing to Firebase so a stale page can't sneak a registration in.
             if (tournamentEntered) {
-                const statusSnap = await _regDb.ref('tournaments').orderByChild('name').equalTo(tournamentEntered).once('value');
+                const tournaments = Object.values((await readJson('tournaments')) || {});
                 let liveStatus = null;
-                statusSnap.forEach(child => { liveStatus = child.val().status; });
+                tournaments.forEach(t => { if (t.name === tournamentEntered) liveStatus = t.status; });
                 if (liveStatus !== 'open') {
                     alert(tournamentEntered + ' is no longer accepting registrations. Please refresh the page and choose another tournament.');
                     return;
@@ -1724,10 +1764,9 @@
             }
             const selectedCategoriesPreCheck = getSelectedAgeCategories();
             if (teamNameEntered && tournamentEntered && selectedCategoriesPreCheck.length) {
-                const snap = await _regDb.ref('registrations').orderByChild('type').equalTo('team').once('value');
+                const allRegs = await fetchTeamRegistrations();
                 const clash = [];
-                snap.forEach(child => {
-                    const d = child.val();
+                allRegs.forEach(d => {
                     if (d.status === 'rejected') return;
                     // A team registering the same age category in a *different*
                     // city (e.g. IFL Mumbai and IFL Ambernath) is not a clash —
@@ -1813,7 +1852,7 @@
             e.stopImmediatePropagation();
             if (_playerSubmitInProgress) return;
             _playerSubmitInProgress = true;
-            handlePlayerSubmit().finally(() => { _playerSubmitInProgress = false; });
+            runSubmit(this, handlePlayerSubmit).finally(() => { _playerSubmitInProgress = false; });
         });
 
         async function handlePlayerSubmit() {
@@ -1833,9 +1872,9 @@
                 : parseAgeCategoryOptionValue(document.getElementById('playerAgeCategory').value).cityGroup;
             const _dobForCheck = document.getElementById('playerDOB').value;
             if (_tournamentForCheck) {
-                const statusSnap = await _regDb.ref('tournaments').orderByChild('name').equalTo(_tournamentForCheck).once('value');
+                const tournaments = Object.values((await readJson('tournaments')) || {});
                 let liveStatus = null;
-                statusSnap.forEach(child => { liveStatus = child.val().status; });
+                tournaments.forEach(t => { if (t.name === _tournamentForCheck) liveStatus = t.status; });
                 if (liveStatus !== 'open') {
                     alert(_tournamentForCheck + ' is no longer accepting registrations. Please refresh the page and choose another tournament.');
                     return;
