@@ -1356,6 +1356,8 @@
             const noTeam = document.getElementById('playerNoTeam').checked;
             document.getElementById('playerTeamFields').style.display = noTeam ? 'none' : 'block';
             document.getElementById('playerIndividualFields').style.display = noTeam ? 'block' : 'none';
+            // A hidden required field silently blocks Submit.
+            document.getElementById('playerTournament').required = !noTeam;
             document.getElementById('playerTeam').required = !noTeam;
             document.getElementById('playerAgeCategory').required = !noTeam;
             document.getElementById('playerIndivTournament').required = noTeam;
