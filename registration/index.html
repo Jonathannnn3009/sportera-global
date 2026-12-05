@@ -893,8 +893,8 @@
             preview.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Processing ' + file.name + '...';
             document.getElementById(boxId).style.borderColor = '#FFD700';
             const reader = new FileReader();
-            reader.onload = function() {
-                _uploadedFileUrls[inputId] = reader.result;
+            reader.onload = async function() {
+                _uploadedFileUrls[inputId] = await shrinkImage(reader.result, inputId === 'teamLogo');
                 preview.innerHTML = '<i class="fas fa-check-circle"></i> ' + file.name + ' (' + (file.size/1024).toFixed(0) + ' KB) — ready';
                 document.getElementById(boxId).style.borderColor = '#2e7d32';
             };
@@ -1618,17 +1618,92 @@
             }).catch(() => {}); // best-effort, don't block the success flow
         }
 
-        function verifyOtp(type) {
+        // Large phone photos are resized before saving. PDFs, and anything the
+        // browser cannot decode, are kept exactly as chosen.
+        function shrinkImage(dataUrl, isLogo) {
+            if (!dataUrl.startsWith('data:image/')) return Promise.resolve(dataUrl);
+            return new Promise(resolve => {
+                const img = new Image();
+                img.onload = () => {
+                    const scale = Math.min(1, (isLogo ? 500 : 1600) / Math.max(img.width, img.height));
+                    const canvas = document.createElement('canvas');
+                    canvas.width = Math.round(img.width * scale);
+                    canvas.height = Math.round(img.height * scale);
+                    const ctx = canvas.getContext('2d');
+                    if (!isLogo) { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); }
+                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+                    const out = isLogo ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.82);
+                    resolve(out.length < dataUrl.length ? out : dataUrl);
+                };
+                img.onerror = () => resolve(dataUrl);
+                img.src = dataUrl;
+            });
+        }
+
+        // Documents go to a private Firestore collection (anyone may add, only
+        // admins may read); the registration keeps just a reference. Files over
+        // the per-document limit are split into parts.
+        const _storedFiles = new Map();
+        async function storePrivateFile(dataUrl) {
+            if (!dataUrl) return '';
+            if (_storedFiles.has(dataUrl)) return _storedFiles.get(dataUrl);
+            const ids = [];
+            for (let i = 0; i < dataUrl.length; i += 900000) {
+                const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+                const res = await fetch('https://firestore.googleapis.com/v1/projects/f5awebsite/databases/(default)/documents/registrationFiles?documentId=' + id + '&key=' + _fbConfig.apiKey, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ fields: { data: { stringValue: dataUrl.slice(i, i + 900000) }, createdAt: { stringValue: new Date().toISOString() } } })
+                });
+                if (!res.ok) throw new Error('File upload failed: HTTP ' + res.status);
+                ids.push(id);
+            }
+            const ref = 'fsfile:' + ids.join(',');
+            _storedFiles.set(dataUrl, ref);
+            return ref;
+        }
+        async function saveRegistration(data) {
+            const record = Object.assign({}, data);
+            for (const field of ['ageDocUrl', 'playerPhotoUrl', 'paymentProofUrl']) {
+                if (record[field]) record[field] = await storePrivateFile(record[field]);
+            }
+            await _regDb.ref('registrations').push(record);
+        }
+
+        let _savingRegistration = false;
+        async function verifyOtp(type) {
             const prefix = type === 'team' ? 't' : 'p';
             const entered = getOtpValue(prefix);
             const errEl = document.getElementById(prefix + 'OtpError');
             if (entered === _currentOtp) {
-                if (type === 'team') {
-                    pendingTeamDataList.forEach(data => _regDb.ref('registrations').push(data));
-                    sendConfirmationEmail('team', pendingTeamDataList[0]);
-                } else {
-                    _regDb.ref('registrations').push(pendingPlayerData);
-                    sendConfirmationEmail('player', pendingPlayerData);
+                if (_savingRegistration) return;
+                _savingRegistration = true;
+                const button = document.querySelector(`button[onclick="verifyOtp('${type}')"]`);
+                const label = button.innerHTML;
+                button.disabled = true;
+                button.textContent = 'Saving, please wait...';
+                try {
+                    if (type === 'team') {
+                        // One at a time, dropping each once saved so a retry
+                        // cannot create duplicates.
+                        const first = pendingTeamDataList[0];
+                        const queue = pendingTeamDataList.slice();
+                        while (queue.length) {
+                            if (!queue[0]._saved) { await saveRegistration(queue[0]); Object.defineProperty(queue[0], '_saved', { value: true }); }
+                            queue.shift();
+                        }
+                        sendConfirmationEmail('team', first);
+                    } else {
+                        await saveRegistration(pendingPlayerData);
+                        sendConfirmationEmail('player', pendingPlayerData);
+                    }
+                } catch (err) {
+                    console.error(err);
+                    alert('Your registration could not be saved. Please check your internet connection and press the button again.');
+                    return;
+                } finally {
+                    _savingRegistration = false;
+                    button.disabled = false;
+                    button.innerHTML = label;
                 }
                 document.getElementById(type === 'team' ? 'teamOtp' : 'playerOtp').style.display = 'none';
                 document.getElementById(type === 'team' ? 'teamSuccess' : 'playerSuccess').style.display = 'block';

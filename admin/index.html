@@ -3050,18 +3050,33 @@ async function inviteAdmin() {
 
 // Chrome blocks directly navigating a new tab to a data: URL (shows a blank
 // page). Converting it to a short-lived blob: URL first works everywhere.
+// Newer registrations keep documents in a private Firestore collection and
+// store only a reference; older ones still hold the file itself.
+async function resolveRegFile(value) {
+  if (!value || !value.startsWith('fsfile:')) return value || '';
+  const parts = await Promise.all(value.slice(7).split(',').map(async id => {
+    const doc = await _fbFs.collection('registrationFiles').doc(id).get();
+    if (!doc.exists) throw new Error('Missing file part');
+    return doc.data().data;
+  }));
+  return parts.join('');
+}
+
 function openRegFile(id, field) {
   const r = DB.all().find(x => x.id === id);
-  const dataUrl = r && r[field];
-  if (!dataUrl) return;
-  fetch(dataUrl)
+  const value = r && r[field];
+  if (!value) return;
+  // Open the tab during the click, before loading, so it is not blocked.
+  const tab = window.open('', '_blank');
+  resolveRegFile(value)
+    .then(dataUrl => fetch(dataUrl))
     .then(res => res.blob())
     .then(blob => {
       const blobUrl = URL.createObjectURL(blob);
-      window.open(blobUrl, '_blank');
+      if (tab) tab.location = blobUrl; else window.open(blobUrl, '_blank');
       setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
     })
-    .catch(() => alert('Could not open this file.'));
+    .catch(() => { if (tab) tab.close(); alert('Could not open this file.'); });
 }
 
 function viewReg(id){
@@ -3443,7 +3458,15 @@ function fillIDCardFields(p){
   document.getElementById('id-email').value=p.playerEmail||'';
   document.getElementById('id-num').value='SG-PLAYER-'+new Date().getFullYear()+'-'+p._key.slice(-4).toUpperCase();
   const photoBox = document.getElementById('id-prev-photo');
-  photoBox.innerHTML = p.playerPhotoUrl ? `<img src="${p.playerPhotoUrl}" alt="Player photo">` : '<i class="fas fa-user"></i>';
+  photoBox.innerHTML = '<i class="fas fa-user"></i>';
+  const wanted = p._key;
+  photoBox.dataset.player = wanted;
+  const photoReady = resolveRegFile(p.playerPhotoUrl).then(async src => {
+    // Ignore a slow photo if another player has been picked meanwhile.
+    if (!src || photoBox.dataset.player !== wanted) return;
+    photoBox.innerHTML = `<img src="${src}" alt="Player photo">`;
+    await waitForImageLoad(photoBox.querySelector('img'));
+  });
   // Every card for this player uses their tournament's chosen template
   // (set on the tournament itself), not whatever was last picked manually —
   // falls back to the global default if the tournament has none set.
@@ -3451,11 +3474,12 @@ function fillIDCardFields(p){
   _idCardTemplate = (t && t.idCardTemplate) || 'classic';
   document.getElementById('id-template').value = _idCardTemplate;
   applyIdCardTemplateClass();
+  return photoReady;
 }
 function populateIDCard(){
   const key=document.getElementById('idPlayerSelect').value; if(!key) return;
   const p=(_fbRegs||[]).find(x=>x._key===key); if(!p) return;
-  fillIDCardFields(p);
+  fillIDCardFields(p).catch(() => alert('Could not load this player photo.'));
   updateIDPreview();
 }
 
@@ -3504,7 +3528,8 @@ function waitForImageLoad(img){
   });
 }
 async function generateIDCardImageForPlayer(p){
-  fillIDCardFields(p);
+  // Wait for the photo; a card must never be produced without it.
+  await fillIDCardFields(p);
   updateIDPreview();
   const panel = document.getElementById('panel-idcards');
   const wasVisible = getComputedStyle(panel).display !== 'none';
@@ -3548,7 +3573,9 @@ async function bulkDownloadIDCards(){
   for(let i=0;i<players.length;i++){
     const p = players[i];
     statusEl.textContent = `Generating ${i+1} of ${players.length}...`;
-    const base64 = await generateIDCardImageForPlayer(p);
+    let base64;
+    try { base64 = await generateIDCardImageForPlayer(p); }
+    catch(e) { alert('Stopped: could not load the photo for '+(p.playerName||'player')+'.'); return; }
     const a = document.createElement('a');
     a.href = 'data:image/png;base64,'+base64;
     a.download = (p.playerName||'player').replace(/\s+/g,'_')+'_ID_Card.png';
