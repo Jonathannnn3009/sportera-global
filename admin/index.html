@@ -612,7 +612,8 @@ body.perm-write button[onclick*="remove" i] { display:none !important; }
   <div class="card">
     <div class="card-head">
       <h3><i class="fas fa-clipboard-check"></i> Registrations</h3>
-      <button class="btn btn-primary btn-xs" onclick="createMissingLogins()" title="Create portal logins (and email the credentials) for every approved registration that doesn't have one yet"><i class="fas fa-key"></i> Create missing logins</button>
+      <button class="btn btn-ghost btn-xs" onclick="moveOldRegFiles()"><i class="fas fa-lock"></i> Secure old documents</button>
+        <button class="btn btn-primary btn-xs" onclick="createMissingLogins()" title="Create portal logins (and email the credentials) for every approved registration that doesn't have one yet"><i class="fas fa-key"></i> Create missing logins</button>
       <div class="search-bar">
         <input type="text" id="appSearch" placeholder="Search name / ID…" oninput="renderApprovals()">
         <select id="appFilter" onchange="renderApprovals()">
@@ -3060,6 +3061,47 @@ async function resolveRegFile(value) {
     return doc.data().data;
   }));
   return parts.join('');
+}
+
+// One-off: move files still held inside old registration records into the
+// private collection. A backup is downloaded first, and each file is read back
+// and compared before the record is changed.
+let _movingFiles = false;
+async function moveOldRegFiles() {
+  if (_movingFiles) return;
+  _movingFiles = true;
+  let moved = 0;
+  try {
+    const url = _fbConfig.databaseURL + '/registrations';
+    const all = (await (await fetch(url + '.json', { cache: 'no-store' })).json()) || {};
+    const todo = [];
+    Object.entries(all).forEach(([key, r]) => ['ageDocUrl', 'playerPhotoUrl', 'paymentProofUrl'].forEach(field => {
+      if (typeof r[field] === 'string' && r[field].startsWith('data:')) todo.push({ key, field, value: r[field] });
+    }));
+    if (!todo.length) { alert('Nothing to move. All documents are already in private storage.'); return; }
+    if (!confirm(todo.length + ' files will be moved to private storage. A backup file will download first. Continue?')) return;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(all)], { type: 'application/json' }));
+    a.download = 'registrations-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+    document.body.appendChild(a); a.click(); a.remove();
+    if (!confirm('Check your Downloads folder. Has the backup file finished downloading? Press OK only if it has.')) return;
+    for (const item of todo) {
+      const ids = [];
+      for (let i = 0; i < item.value.length; i += 900000) {
+        const ref = _fbFs.collection('registrationFiles').doc();
+        await ref.set({ data: item.value.slice(i, i + 900000), createdAt: new Date().toISOString() });
+        ids.push(ref.id);
+      }
+      const pointer = 'fsfile:' + ids.join(',');
+      if (await resolveRegFile(pointer) !== item.value) throw new Error('Copy did not match the original');
+      await _fbDb.ref('registrations/' + item.key + '/' + item.field).set(pointer);
+      moved++;
+    }
+    alert('Done. ' + moved + ' files moved. Keep the backup file somewhere private.');
+  } catch (e) {
+    console.error(e);
+    alert('Stopped after moving ' + moved + ' files: ' + e.message + '. Files not yet moved are unchanged. You can run it again.');
+  } finally { _movingFiles = false; }
 }
 
 function openRegFile(id, field) {
